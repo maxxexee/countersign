@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BinanceTestnet, loadEnv } from './binance.mjs'
+import { PaperVenue } from './paper.mjs'
 import { ApprovalQueue, EXECUTING, FAILED, QueueError } from './queue.mjs'
 import { holdingsFor } from './holdings.mjs'
 
@@ -40,10 +41,17 @@ const STATE_FILE = env.QUEUE_STATE_FILE ?? join(dirname(fileURLToPath(import.met
 const MAX_KEPT = 200
 
 let client = null
-try {
-  client = new BinanceTestnet({ venue: config.venue, key: env.BINANCE_KEY, secret: env.BINANCE_SECRET })
-} catch (error) {
-  console.error(`exchange not configured: ${error.message}`)
+if (config.venue === 'paper') {
+  // No key, no network: a venue for showing the flow when the exchange cannot
+  // be reached. Every fill it returns is marked simulated.
+  client = new PaperVenue({ symbol: config.symbol, base: Number(env.PAPER_BASE) || undefined })
+  console.log('paper venue: fills are simulated and never reach an exchange')
+} else {
+  try {
+    client = new BinanceTestnet({ venue: config.venue, key: env.BINANCE_KEY, secret: env.BINANCE_SECRET })
+  } catch (error) {
+    console.error(`exchange not configured: ${error.message}`)
+  }
 }
 
 const queue = new ApprovalQueue({ maxNotional: config.maxNotional, onChange: () => saveState() })
@@ -276,6 +284,7 @@ const routes = {
     const account = await snapshot()
     return {
       venue: config.venue,
+      simulated: config.venue === 'paper',
       label: client ? client.exchangeLabel : 'NOT CONFIGURED',
       symbol: config.symbol,
       ...account,

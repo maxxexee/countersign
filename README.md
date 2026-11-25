@@ -90,6 +90,14 @@ npm run sim               # Even Hub simulator against that URL
 npm run pack              # builds and stamps out.ehpk
 ```
 
+`npm run demo` starts the same backend against the paper venue instead of an
+exchange. It is for showing the flow when testnet cannot be reached from the
+machine you are on: prices come from a fixed series, fills happen locally, and
+every fill is marked `simulated`, so the receipt reads `FILLED · SIM` and the
+header reads `PAPER · SIM`. Nothing it does touches Binance, and it needs no
+keys. Every other command is unchanged, so the queue, the taps, the countdown
+and the Telegram messages are the same code path as a real run.
+
 The queue is saved to `var/queue.json` after every transition, so restarting
 the backend keeps the pending request and the day's counts instead of resetting
 them. An order that was mid-flight when the process died comes back `failed`,
@@ -110,7 +118,9 @@ ignores every chat except the ids you listed.
 /pause  /resume         start or stop the automatic signals
 ```
 
-It posts each fill, refusal and expiry back to the chat. It cannot approve
+It posts the request to the chat the moment it is staged — what was asked, the
+reason, and that only a tap on the glasses can answer it — then posts each fill,
+refusal and expiry back to the chat. It cannot approve
 anything: `/api/approve` is never called from the bot, because the answer is
 supposed to come from the glasses.
 
@@ -138,6 +148,12 @@ network.
   the glasses is the number it actually saw.
 - **Stand-in:** `bot/signal.mjs`, used by the CLI in `bot/stage.mjs`, still
   alternates canned reasons. Anything else can post to `POST /api/requests`.
+- **Stand-in:** `server/paper.mjs` (`VENUE=paper`, `npm run demo`) fills orders
+  on this machine against a fixed price series. It exists because Binance's
+  testnet is often unreachable from a home connection, and a demo where the
+  confirm button answers with a timeout shows the failure path, not the product.
+  Every fill it returns carries `simulated: true` and the screens say so; no
+  output from the paper venue is presented as an exchange fill.
 - **Add-on:** `bot/telegram.mjs` is a control surface over the same strategy: it
   can ask, report, and look up an order id, and it can never approve. The core
   integration is Binance, which is what the Exchanges & Stocks track asks for;

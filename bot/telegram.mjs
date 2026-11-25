@@ -113,17 +113,27 @@ export function formatStatus(state, { paused = true, intervalMs = 0 } = {}) {
   ].join('\n')
 }
 
-/** One line per finished request, so the chat matches the receipt screen. */
-export function describeOutcome(item) {
+/** "BUY 50 USDT BTCUSDT": the same order line in the chat and on the glasses. */
+export function orderLine(item) {
   const size =
     item.quoteAmount !== null && item.quoteAmount !== undefined
       ? `${item.quoteAmount} USDT`
       : `${item.qty} ${String(item.symbol).replace(/USDT$/, '')}`
-  const order = `${item.side} ${size} ${item.symbol}`
+  return `${item.side} ${size} ${item.symbol}`
+}
+
+/** The push itself: what was asked, why, and that only a tap can answer it. */
+export function describeAsk(item) {
+  return `ASK · ${orderLine(item)}\n${item.reason || 'strategy signal'}\nwaiting for a tap on the glasses`
+}
+
+/** One line per finished request, so the chat matches the receipt screen. */
+export function describeOutcome(item) {
+  const order = orderLine(item)
 
   if (item.status === 'filled') {
     const fill = item.fill ?? {}
-    const parts = ['FILLED', order]
+    const parts = [fill.simulated ? 'SIM FILLED' : 'FILLED', order]
     if (fill.avgPrice) parts.push(`@ ${Number(fill.avgPrice).toLocaleString('en-US')}`)
     if (fill.orderId) parts.push(`(order ${fill.orderId})`)
     return parts.join(' · ')
@@ -315,6 +325,7 @@ export async function main() {
   // restart does not replay yesterday's fills into the chat.
   const startedAt = Date.now()
   const notified = new Set()
+  const asked = new Set()
 
   const askAuto = async () => {
     try {
@@ -403,6 +414,20 @@ export async function main() {
         busy = true
         try {
           const state = await request('/api/state')
+          // The push: a request that is waiting now appears in the chat at the
+          // same moment it appears on the glasses, not only once it is answered.
+          for (const item of state.pending ?? []) {
+            if (asked.has(item.id)) continue
+            asked.add(item.id)
+            if ((item.stagedAt ?? 0) < startedAt) continue
+            const line = describeAsk(item)
+            console.log(`asked: ${line.replace(/\n/g, ' | ')}`)
+            // Loud on failure: a push nobody received looks exactly like one
+            // nobody read, and the demo depends on the chat matching the glasses.
+            for (const chatId of OWNER_IDS) {
+              await send(chatId, line).catch((error) => console.error(`ask push failed: ${error.message}`))
+            }
+          }
           for (const item of state.recent ?? []) {
             if (!RESOLVED.has(item.status) || notified.has(item.id)) continue
             // Expiry has no resolvedAt, so its deadline stands in for one.

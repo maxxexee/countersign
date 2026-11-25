@@ -9,6 +9,7 @@
     "dev:web": "vite",
     "dev:api": "node --watch server/index.mjs",
     "api": "node server/index.mjs",
+    "demo": "VENUE=paper node server/index.mjs",
     "sim": "evenhub-simulator http://localhost:5173",
     "bot": "node bot/stage.mjs",
     "tg": "node bot/telegram.mjs",

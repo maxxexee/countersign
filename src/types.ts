@@ -7,6 +7,8 @@ export interface Fill {
   avgPrice: number
   status: string
   at: number
+  /** True when the fill came from the paper venue, never from an exchange. */
+  simulated?: boolean
 }
 
 export interface ApprovalRequest {

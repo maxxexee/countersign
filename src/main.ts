@@ -209,12 +209,19 @@ async function approve(item: ApprovalRequest): Promise<void> {
   try {
     const { fill } = await api.approve(item.id)
     // The order id is the exchange's own receipt: it is what a sceptic can check.
+    // A paper fill has no exchange behind it, and says so.
     const filled = fill
       ? `${item.side === 'BUY' ? 'Bought' : 'Sold'} ${ui.trimQty(fill.executedQty)} ${fill.symbol.replace(/USDT$/, '')}` +
         `\n@ ${ui.trimUsdt(fill.avgPrice)} USDT` +
-        (fill.orderId ? `\norder ${fill.orderId}` : '')
+        (fill.orderId ? `\norder ${fill.orderId}` : '') +
+        (fill.simulated ? '\nsimulated fill' : '')
       : 'Filled'
-    await show({ kind: 'receipt', status: 'FILLED', main: filled, hint: 'tap to continue' })
+    await show({
+      kind: 'receipt',
+      status: fill?.simulated ? 'FILLED · SIM' : 'FILLED',
+      main: filled,
+      hint: 'tap to continue',
+    })
   } catch (error) {
     await show({ kind: 'receipt', status: 'NOT SENT', main: `${item.side} rejected\n\n${brief(error)}`, hint: 'nothing changed' })
   }
