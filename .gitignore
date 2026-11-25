@@ -1,0 +1,8 @@
+node_modules/
+.env
+dist/
+*.ehpk
+.DS_Store
+var/
+shots/
+glasses_*.png

@@ -1,0 +1,30 @@
+{
+  "name": "countersign",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Approve your trading bot from Even G2 glasses. Testnet only.",
+  "scripts": {
+    "dev": "concurrently -k -n web,api -c cyan,magenta \"npm:dev:web\" \"npm:dev:api\"",
+    "dev:web": "vite",
+    "dev:api": "node --watch server/index.mjs",
+    "api": "node server/index.mjs",
+    "sim": "evenhub-simulator http://localhost:5173",
+    "bot": "node bot/stage.mjs",
+    "tg": "node bot/telegram.mjs",
+    "check": "node server/binance.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "pack": "npm run build && evenhub pack app.json dist",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "^0.0.16"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "^0.2.0",
+    "concurrently": "^9.2.0",
+    "typescript": "~5.9.0",
+    "vite": "^8.3.8"
+  }
+}
