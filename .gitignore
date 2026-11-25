@@ -2,6 +2,7 @@ node_modules/
 .env
 dist/
 *.ehpk
+!out.ehpk
 .DS_Store
 var/
 shots/
