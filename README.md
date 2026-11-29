@@ -1,79 +1,137 @@
 # Countersign
 
-Your trading bot asks your glasses for permission to place an order. You read two
-lines, tap once, and it either goes through or it does not.
+Your trading bot asks your glasses for permission to place an order. You read
+three lines, tap once, and it either goes through or it does not.
 
-Built for **Heads Up: Even Realities Hackathon**, track **Exchanges & Stocks**.
 Binance testnet only. No real funds, no financial advice.
 
-## Why it exists
+## What this is
 
-An automated strategy can place orders faster than you can watch it, and you do
-not want to hand it the keys without a gate. Today that gate is a dashboard you
-have to stare at, or nothing.
+A gate, not a terminal. The app shows one bounded question at a time: what the
+bot wants to do, why, how long the offer stands, and one button. The strategy,
+the candles, the portfolio and the news stay off the display.
 
-Countersign moves the gate to the one screen you are already wearing. The bot
-asks, the glasses show one bounded question, and a tap is the answer. Everything
-else (the strategy, the charts, the portfolio) stays off the display.
+The bot stages the question and reports the answer. It has no code path that
+approves anything: it calls four endpoints (`/api/candles`, `/api/state`,
+`/api/requests`, `/api/order`) and `/api/approve` is not one of them. The answer
+comes from a tap on the glasses, or it does not come at all.
+
+## Why the answer belongs on the display
+
+A 576x288 monochrome screen in peripheral vision is a bad place to read a chart
+and a good place to answer one question. Three properties of the hardware decide
+the design:
+
+- **Glance budget.** The wearer is looking through the display, not at it.
+  Anything that needs more than a few seconds of reading is a phone task worn on
+  the face.
+- **Ambient input.** Taps arrive while the wearer is doing something else. A
+  single tap cannot be trusted to send an order, so sending takes two.
+- **One app at a time.** Even G2 shows one app per page and nothing in the
+  background. The app therefore never claims to alert you, and it never says a
+  request is waiting when it cannot be seen.
 
 ## What the wearer sees
 
-**Idle.** Venue and available USDT, whether anything is waiting, and how many
-requests were approved or refused today.
+**Idle.** Venue, spendable cash, whether anything is waiting, and today's tally.
 
 ```
-SPOT TESTNET · 9,980 USDT
+SPOT TESTNET · 9,980 USDT cash
+0.99723 BTC · worth 59,040 USDT
 1 waiting
-
 tap to review
 today: 4 yes · 2 no
 ```
 
-**The request.** One order, its size, why the bot wants it, how long the offer
-stands, and one button. Tap arms the button, and a second tap within four seconds
-sends it. Hold refuses. Double tap leaves it for later. The clock ticks once a
-second and is the reason to act now: at zero the request dies and nothing is sent.
+**The request.** One order, its size, the reason the bot gave, how long the offer
+stands, and one button. The reason is whatever string the caller posted, so a
+real desk can explain itself in its own words.
 
 ```
 APPROVAL · SPOT TESTNET
-Sell 50 USDT
-market · RSI 27.1 under 30
+Buy 50 USDT
+market · RSI 27.9 · 3 red 1m
 [ Tap to send ]        -> [ Tap again to send ]
 rule: 4 of 8 right
-75s left
+103s left
 hold = no · double tap = later
 ```
 
-The `rule:` line is the strategy's own record: for its last eight signals, did
-price move the way the signal said five minutes later. It is counted from public
-candles and the queue history, so it measures the rule rather than the account.
-
-**The receipt.** What actually filled, read back from the exchange.
+**The receipt.** What the venue said, read back rather than assumed.
 
 ```
 FILLED
-Bought 0.000918 BTC
-@ 54,465 USDT
+Bought 0.00085 BTC
+@ 58,317 USDT
+order 1
 tap to continue
 ```
 
-## The rules the app keeps
+## Invariants
 
-1. **Two taps to send.** The first arms the button and it disarms itself after
-   four seconds, so a stray tap from the host can only ever arm it. Hold
-   refuses, double tap leaves the request pending, and a tap that lands while the
-   page is still being drawn is dropped.
-2. **One answer per request.** An id moves from pending to filled, refused or
-   expired exactly once. A second tap on the same request gets a 409, not a
-   second order.
-3. **Bounded.** The queue refuses anything above `MAX_NOTIONAL`. The server
-   floors quantities to the exchange step size and rejects orders it cannot fill.
-4. **Testnet or nothing.** Every request re-checks its hostname against an exact
-   allowlist. A lookalike domain or a production URL cannot be used.
-5. **No background.** Even G2 shows one app at a time, so the app polls while it
-   is open and says nothing when it is not. It never claims to alert you.
-6. **The key never reaches the glasses.** It lives in the backend process and is
-   used to sign requests there. The WebView holds a shared bearer token only.
+Each one is enforced in code, and each one is there because of a way this
+breaks when it is not.
+
+1. **Two taps to send.** The first arms the button; it disarms itself after 4
+   seconds, so a stray tap can only ever arm it. Hold refuses, double tap leaves
+   the request pending, and a tap that lands while the page is still being drawn
+   is dropped.
+2. **One answer per request.** An id leaves `pending` exactly once, for `filled`,
+   `refused` or `expired`. A second tap gets a 409, not a second order.
+3. **The offer expires.** 120 seconds by default, counted down on screen. At zero
+   the request is dead and nothing is sent. A question that can be answered hours
+   later is a stale question.
+4. **Bounded size.** The queue refuses anything above `MAX_NOTIONAL` (500 USDT by
+   default), and the server floors quantities to the venue's step size instead of
+   letting the exchange round them.
+5. **Bounded queue.** Five pending requests. Six would start dropping the one the
+   wearer is looking at.
+6. **Exact host.** Every venue call re-checks its hostname against an allowlist.
+   A lookalike domain or a production URL cannot be addressed, whatever the
+   environment says.
+7. **Crash means failed, not pending.** An order that was in flight when the
+   process died comes back `failed`, because it may or may not have reached the
+   venue. It is never offered for a second approval.
+8. **The key never reaches the glasses.** It lives in the backend process and
+   signs there. The WebView holds a shared bearer token and can only ask the
+   backend to act.
+
+## Architecture
+
+Small modules with one job each, so the queue can be reasoned about without the
+network and the screens can be reasoned about without the queue.
+
+| Path | Job |
+|---|---|
+| `server/queue.mjs` | The state machine: stage, claim once, refuse, expire, cap, persist. Pure logic, injected clock. |
+| `server/binance.mjs` | Venue adapter: signing, allowlist, timeouts, retries, candles, account reads. |
+| `server/paper.mjs` | The same surface as the adapter, filled locally, every fill marked `simulated`. |
+| `server/index.mjs` | HTTP edge: token gate, routes, serialised transitions, snapshot cache, rule record. |
+| `src/main.ts` | Screen state machine: poll, taps, arm timer, transitions. |
+| `src/screens.ts`, `src/chart.ts` | Layout and the one sparkline. No state. |
+| `bot/strategy.mjs` | The stand-in rule: RSI(14) on 1 minute closes. |
+| `bot/telegram.mjs` | Control surface and notification channel. Never the gate. |
+
+The trust boundary is the HTTP edge. Everything on the glasses is untrusted
+input, including its taps, so ordering, expiry and single use are decided on the
+server where the clock is not the client's.
+
+Polling is 2 seconds while a screen is open. Reads are cached and refreshed out
+of band (accounts and candles for 60 seconds, warmed every 25 seconds), so a slow
+venue turns into a slow refresh, not a slow screen.
+
+## When things fail
+
+- **Venue unreachable.** The server times out at 10 seconds, the client at 8, and
+  the queue records `failed` with the reason. The receipt says the order was not
+  sent, because nothing proves it was. This path was exercised for real: the
+  testnet was unreachable from the build machine for a full day, and the honest
+  answer was a timeout on the glasses rather than a fabricated fill.
+- **Process dies mid-order.** See invariant 7. Restoring the queue never
+  resurrects a `pending` request whose order may exist.
+- **Fresh fill, stale balance.** Right after an approval the first poll can serve
+  the pre-order snapshot while it refreshes. The receipt carries the fill, so the
+  answer to "did it go through" is the receipt, not the balance line.
 
 ## Run it
 
@@ -91,18 +149,18 @@ npm run pack              # builds and stamps out.ehpk
 ```
 
 `npm run demo` starts the same backend against the paper venue instead of an
-exchange. It is for showing the flow when testnet cannot be reached from the
-machine you are on: prices come from a fixed series, fills happen locally, and
-every fill is marked `simulated`, so the receipt reads `FILLED · SIM` and the
-header reads `PAPER · SIM`. Nothing it does touches Binance, and it needs no
-keys. Every other command is unchanged, so the queue, the taps, the countdown
-and the Telegram messages are the same code path as a real run.
+exchange. Prices come from a fixed series, fills happen on this machine, and
+every fill carries `simulated: true`, so the receipt reads `FILLED · SIM` and the
+header reads `PAPER · SIM`. It needs no keys and touches no exchange. The queue,
+the taps, the countdown and the Telegram messages are the same code path as a
+real run; only the venue differs.
 
-The queue is saved to `var/queue.json` after every transition, so restarting
-the backend keeps the pending request and the day's counts instead of resetting
-them. An order that was mid-flight when the process died comes back `failed`,
-never `pending`: it may or may not have reached the exchange, so it is not
-offered for a second approval. `QUEUE_STATE_FILE` moves the file if you need to.
+`app.json` whitelists `http://localhost:8787`, so the packaged `.ehpk` talks to a
+backend on your machine. There is no hosted endpoint.
+
+The queue persists to `var/queue.json` after every transition, so restarting the
+backend keeps the pending request and the day's counts. `QUEUE_STATE_FILE` moves
+the file.
 
 ### Telegram control (optional)
 
@@ -113,20 +171,20 @@ ignores every chat except the ids you listed.
 
 ```
 /status                 balance, what is waiting, today's tally
-/stage buy 50 RSI       ask for an order — it still needs a tap on the glasses
+/stage buy 50 RSI       ask for an order, which still needs a tap on the glasses
 /stage sell 0.001
 /pause  /resume         start or stop the automatic signals
 ```
 
-It posts the request to the chat the moment it is staged — what was asked, the
-reason, and that only a tap on the glasses can answer it — then posts each fill,
-refusal and expiry back to the chat. It cannot approve
-anything: `/api/approve` is never called from the bot, because the answer is
-supposed to come from the glasses.
+It posts the request the moment it is staged, with the reason and a note that
+only a tap can answer it, then posts each fill, refusal and expiry. That makes
+the chat a log of what the glasses were asked, which is the part a dashboard
+never gives you.
 
-`VENUE=spot` uses `testnet.binance.vision`. `VENUE=futures` uses
-`testnet.binancefuture.com`. Spot buys are sized in USDT (`quoteOrderQty`);
-sells and all futures orders are sized in base quantity.
+Venues: `VENUE=spot` uses `testnet.binance.vision`, `VENUE=futures` uses
+`testnet.binancefuture.com`, `VENUE=paper` uses the local series. Spot buys are
+sized in USDT (`quoteOrderQty`); sells and futures orders are sized in base
+quantity.
 
 ## Tests
 
@@ -134,41 +192,35 @@ sells and all futures orders are sized in base quantity.
 npm test
 ```
 
-Covers the queue only: staging, the single-use claim, refusal, the notional cap,
-expiry with an injected clock, and the pending limit. It does not touch the
-network.
+47 tests over the queue, persistence, the rule, holdings and the Telegram
+formatting: staging, the single-use claim, refusal, the notional cap, expiry with
+an injected clock, the pending limit, restart recovery and the group-log rules.
+They do not touch the network, and they run in about 150 ms.
 
 ## What is real, and what is a stand-in
 
 - **Real:** order placement and account reads against Binance testnet, the
-  approval queue, the token gate, the host allowlist, the G2 screens and input.
-- **Strategy:** `bot/strategy.mjs` reads RSI(14) on 1-minute closes from the
-  exchange and asks when the reading crosses 30 (buy) or 70 (sell). Real
-  arithmetic, no backtest, not advice. It is deliberately simple. The reason on
-  the glasses is the number it actually saw.
-- **Stand-in:** `bot/signal.mjs`, used by the CLI in `bot/stage.mjs`, still
-  alternates canned reasons. Anything else can post to `POST /api/requests`.
-- **Stand-in:** `server/paper.mjs` (`VENUE=paper`, `npm run demo`) fills orders
-  on this machine against a fixed price series. It exists because Binance's
-  testnet is often unreachable from a home connection, and a demo where the
-  confirm button answers with a timeout shows the failure path, not the product.
-  Every fill it returns carries `simulated: true` and the screens say so; no
-  output from the paper venue is presented as an exchange fill.
-- **Add-on:** `bot/telegram.mjs` is a control surface over the same strategy: it
-  can ask, report, and look up an order id, and it can never approve. The core
-  integration is Binance, which is what the Exchanges & Stocks track asks for;
-  Telegram is a convenience layer and claims no track prize.
-- **Not built:** voice. The G2 gives raw microphone PCM and the SDK ships no
-  speech-to-text, so a voice answer would need a hosted model. A half-wired mic
-  is worse than none, so the interaction is tap-only.
-- **Not built:** transfers between wallets. Binance testnet does not serve the
-  `/sapi/` endpoints that move funds between spot and margin, so the
-  "move 500 from spot to margin" example in the track rules cannot be demoed
-  there. Orders can, and orders are what this app sends.
+  approval queue and its persistence, the token gate, the host allowlist, the G2
+  screens and input, the arm timer and the countdown.
+- **Rule:** `bot/strategy.mjs` reads RSI(14) on 1 minute closes and asks when the
+  reading crosses 30 or 70. Real arithmetic, no backtest, not advice. The reason
+  on the glasses is the number it actually saw.
+- **Stand-in:** `bot/signal.mjs`, used by `bot/stage.mjs`, alternates canned
+  reasons so the demo is repeatable. Anything else can post to
+  `POST /api/requests`.
+- **Stand-in:** `server/paper.mjs` (`VENUE=paper`) fills locally against a fixed
+  series. It exists because a confirm button that answers with a timeout shows
+  the failure path, not the product. Its output is always labelled simulated.
+- **Add-on:** `bot/telegram.mjs` reports and stages, and cannot approve.
 
-## Built during the hackathon
+## Not built, on purpose
 
-Every file in this repository was written between 23 and 29 November 2026. The
-only pre-existing code is the published Even Hub SDK and CLI, Vite, and
-TypeScript. `bot/stage.mjs` existed on day one as a throwaway stand-in and is
-labelled as such above.
+- **Voice.** The G2 exposes raw microphone PCM and the SDK ships no speech to
+  text, so a voice answer needs a hosted model round trip. The gate's whole value
+  is that answering it is instant and unambiguous; a half-wired mic is worse than
+  a tap.
+- **Spot to margin transfers.** Binance testnet does not serve the `/sapi/`
+  endpoints that move funds between wallets, so a spot to margin prompt cannot
+  be executed there. Orders can, and orders are what this app sends.
+- **Charts, news, portfolio detail.** They belong to the bot's dashboard. Every
+  pixel spent on them is a pixel not spent on the question.
